@@ -62,6 +62,34 @@ func test_both_fields_equal_a_full_rebuild_after_each_random_change() -> void:
 	assert_array(mismatches).is_empty()
 
 
+func test_with_several_seeds_both_fields_equal_a_full_rebuild_after_each_change() -> void:
+	_routing = _systems.routing(_several_seeds())
+	var mismatches: Array[String] = []
+	for n in STEPS:
+		var cells := _random_change()
+		_update(cells)
+		if not _matches_full_rebuild():
+			mismatches.append("step %d at %s" % [n, cells])
+
+	assert_array(mismatches).is_empty()
+
+
+func test_with_several_seeds_changes_through_a_reseeding_equal_a_full_rebuild() -> void:
+	var mismatches: Array[String] = []
+	for n in STEPS:
+		if n % 50 == 0:
+			_routing.set_seeds(_several_seeds() if n % 100 == 0 else _systems.routing().seeds)
+		_routing.update(_random_change())
+		_routing.advance_rebuild()
+		_routing.step(_rng.randi_range(0, 40))
+		if n % 10 == 9 and not _routing.is_rebuilding():
+			FieldChecks.settle(_routing)
+			if not _matches_full_rebuild():
+				mismatches.append("step %d" % n)
+
+	assert_array(mismatches).is_empty()
+
+
 func test_changes_joining_pending_fields_equal_a_full_rebuild() -> void:
 	var mismatches: Array[String] = []
 	for n in STEPS:
@@ -170,7 +198,8 @@ func test_an_update_after_a_worker_rebuild_swaps_in_equals_a_full_rebuild() -> v
 		for x in _map.width:
 			_set_level(Vector2i(x, y), maxi(_piles.level(Vector2i(x, y)) - 1, 0))
 	_routing.start_rebuild()
-	_routing.finish_rebuild()
+	for tick in Routing.REBUILD_TICKS:
+		_routing.advance_rebuild()
 	var cell := BASE.position + Vector2i(-1, -1)
 	_set_level(cell, Piles.WALL_LEVEL - 1)
 
@@ -263,4 +292,18 @@ func _update(cells: Array[Vector2i], routing := _routing) -> void:
 
 
 func _matches_full_rebuild() -> bool:
-	return FieldChecks.routings_match(_routing, _systems.routing(), _map)
+	return FieldChecks.routings_match(_routing, _systems.routing(_routing.seeds), _map)
+
+
+# The base and two rig-sized blocks of seed cells, the rigs at a bias.
+func _several_seeds() -> Dictionary[Vector2i, int]:
+	_settings.change("routing", "base_bias", 2.0)
+	var seeds: Dictionary[Vector2i, int] = {}
+	for cell in _map.base_cells():
+		seeds[cell] = Miners.BASE
+	for block: Array in [[Vector2i(1, 6), 1], [Vector2i(18, 17), 2]]:
+		var origin: Vector2i = block[0]
+		for y in 3:
+			for x in 3:
+				seeds[origin + Vector2i(x, y)] = block[1]
+	return seeds

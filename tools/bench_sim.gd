@@ -15,7 +15,9 @@
 # around the ring, firing into the crowd and fought by it, a group of them is sent across it
 # through the crowd every BenchCrowd.ORDER_INTERVAL ticks, and those that die are replaced.
 # BenchCrowd mixes brutes into the crowd, breaking through the towers and walls, and jumpers,
-# jumping them.
+# jumping them. Two rigs mine beside the base, on the near deposit and the far east one, each at
+# the end of its pylon chain: the far one is switched off or on every SWITCH_INTERVAL ticks,
+# reseeding the fields, and a group of enemies is sent at the near one every RIG_GROUP_INTERVAL.
 # Exits non-zero when any check fails.
 # Run with: godot --headless --script res://tools/bench_sim.gd
 extends SceneTree
@@ -34,6 +36,13 @@ const CHAIN_INTERVAL := 90
 # Bloaters in each chain, in a line out from the wall, each in the last one's reach.
 const CHAIN_BLOATERS := 5
 const CHAIN_SPACING := 1.5
+# The rigs, by deposit name: the near one draws enemies and the far one is switched.
+const NEAR_RIG := "near"
+const FAR_RIG := "far_east"
+const SWITCH_INTERVAL := 600
+# Enemies sent at the near rig, spawned this far from its centre on each side.
+const RIG_GROUP_INTERVAL := 60
+const RIG_GROUP_REACH := 4
 # A late wave: its size (1,943 at High) keeps it out of the wave tail for the whole run.
 const WAVE_THREAT := 20.0
 # Two yards beside the base, with the crowd's towers in their repair areas: offsets from the
@@ -81,6 +90,14 @@ class RunResult:
 	var brute_attack_ticks := 0
 	## Jumps that left the ground.
 	var jumps := 0
+	## Ticks from each rig switch until the fields it reseeded swapped in, and how many switches
+	## never swapped in.
+	var swap_waits := PackedInt32Array()
+	var swaps_missed := 0
+	## Waves started: the late wave, once it is sent.
+	var waves_started := 0
+	## Enemy-ticks spent attacking or perched on a rig, summed over the enemies.
+	var rig_ticks := 0
 	var tick_msec := PackedFloat64Array()
 
 
@@ -128,6 +145,16 @@ func _init() -> void:
 
 	print("Brutes spent %d brute-ticks attacking structures" % first.brute_attack_ticks)
 	print("Jumpers jumped %d times" % first.jumps)
+	print("Enemies spent %d enemy-ticks at a rig" % first.rig_ticks)
+	var waits := first.swap_waits.duplicate()
+	waits.sort()
+	if not waits.is_empty():
+		print(
+			(
+				"Rig switches swapped in after median %d, p95 %d ticks (%d switches)"
+				% [waits[waits.size() / 2], waits[ceili(waits.size() * 0.95) - 1], waits.size()]
+			)
+		)
 
 	var failed := false
 	if first.jumps == 0:
@@ -163,6 +190,15 @@ func _init() -> void:
 	if first.attack_ticks == 0:
 		printerr("No soldier was attacked")
 		failed = true
+	if first.swap_waits.is_empty() or first.swaps_missed > 0:
+		printerr("A rig switch's rebuild never swapped in")
+		failed = true
+	if first.waves_started == 0:
+		printerr("The late wave never started")
+		failed = true
+	if first.rig_ticks == 0:
+		printerr("No enemy reached a rig")
+		failed = true
 	if first.digest != second.digest:
 		printerr("Two runs with the same seed ended in different states")
 		failed = true
@@ -181,6 +217,17 @@ func _run(settings: Settings, map: MapData) -> RunResult:
 	var grinders := _build_grinders(sim)
 	_build_branch(sim)
 	_build_yards(sim)
+	var near := BenchRigs.build(sim, NEAR_RIG)
+	var far := BenchRigs.build(sim, FAR_RIG)
+	var rigs: Array[BenchRigs.Rig] = [near, far]
+	if near.id(sim) == Occupancy.EMPTY or far.id(sim) == Occupancy.EMPTY:
+		printerr("The rigs were not both built")
+	# Send wave waits for the fields the rigs reseeded.
+	while sim.is_rebuilding_fields():
+		sim.tick()
+	# The far rig as it was switched, and the tick, until its fields swap in.
+	var switched := Occupancy.EMPTY
+	var switched_at := -1
 	sim.settings.change("waves", "size_roll", 0)
 	sim.queue_command(Commands.JumpToThreat.new(WAVE_THREAT))
 	sim.queue_command(Commands.SetPace.new(Miners.Pace.HIGH))
@@ -208,11 +255,22 @@ func _run(settings: Settings, map: MapData) -> RunResult:
 		if t % PYLON_INTERVAL == PYLON_INTERVAL - 1:
 			_cut_or_relink(sim)
 		if t % REBUILD_INTERVAL == REBUILD_INTERVAL - 1:
-			_rebuild(sim, crowd, grinders)
+			_rebuild(sim, crowd, grinders, rigs)
 		if t % BODY_INTERVAL == 0:
 			crowd.drop_body()
 		if t % DECAY_INTERVAL == DECAY_INTERVAL - 1:
 			sim.decay_piles()
+		# Only a powered rig's switch changes the seeds, so only its rebuild is timed.
+		var far_id := far.id(sim)
+		if t % SWITCH_INTERVAL == 0 and far_id != Occupancy.EMPTY:
+			if switched_at >= 0:
+				result.swaps_missed += 1
+			switched_at = t if sim.buildings.building(far_id).powered else -1
+			switched = far_id
+			var on := not sim.miners.is_switched_on(far_id)
+			sim.queue_command(Commands.SetRigSwitch.new(far_id, on))
+		if t % RIG_GROUP_INTERVAL == 0:
+			_send_at_rig(sim, near.id(sim))
 		if t % CHAIN_INTERVAL == 0:
 			chain_wall = crowd.raise_wall()
 		elif t % CHAIN_INTERVAL == 1 and sim.piles.level(chain_wall) == Piles.WALL_LEVEL:
@@ -230,6 +288,12 @@ func _run(settings: Settings, map: MapData) -> RunResult:
 			if building.touching > 0:
 				result.grinding_ticks += 1
 		_count_overflow(sim, result, tumbling)
+		result.rig_ticks += _count_at_rigs(sim, [near.id(sim), far.id(sim)] as Array[int])
+		if switched_at >= 0 and sim.buildings.building(switched) == null:
+			switched_at = -1
+		elif switched_at >= 0 and _seeded_as_switched(sim, switched):
+			result.swap_waits.append(t - switched_at)
+			switched_at = -1
 		for i in sim.enemies.count:
 			if sim.enemies.soldier_targets[i] != Enemies.NONE:
 				result.attack_ticks += 1
@@ -238,6 +302,9 @@ func _run(settings: Settings, map: MapData) -> RunResult:
 				result.brute_attack_ticks += 1
 		if t % CHAIN_INTERVAL == 1 and chain_wall.x >= 0 and sim.piles.level(chain_wall) == 0:
 			result.walls_erased += 1
+	if switched_at >= 0:
+		result.swaps_missed += 1
+	result.waves_started = sim.waves.started
 	for i in sim.soldiers.count:
 		result.soldier_kills += sim.soldiers.kills[i]
 	result.digest = hash(
@@ -245,10 +312,45 @@ func _run(settings: Settings, map: MapData) -> RunResult:
 			BenchCrowd.digest(sim),
 			sim.power_grid.cells,
 			_buildings_digest(sim),
+			sim.run_state.gold_mined,
+			sim.heading_for,
 			sim.enemies.states.slice(0, sim.enemies.count),
 		]
 	)
 	return result
+
+
+# Whether the live fields seed the rig with id [param id] as its switch and power now say.
+func _seeded_as_switched(sim: Simulation, id: int) -> bool:
+	var seeded := sim.routing.seed_at(sim.buildings.building(id).origin) == id
+	return seeded == sim.miners.is_target(id)
+
+
+# Enemies attacking a cell of one of [param rigs], or perched on one.
+func _count_at_rigs(sim: Simulation, rigs: Array[int]) -> int:
+	var found := 0
+	var building_ids := sim.occupancy.building_ids
+	for i in sim.enemies.count:
+		var target := sim.enemies.structure_targets[i]
+		if target != Enemies.NONE and building_ids[target] in rigs:
+			found += 1
+		elif sim.perches.perched_on(sim.enemies.ids[i]) in rigs:
+			found += 1
+	return found
+
+
+# Spawns an enemy on each side of the rig with id [param id], RIG_GROUP_REACH cells out, where
+# the ground is clear.
+func _send_at_rig(sim: Simulation, id: int) -> void:
+	var rig := sim.buildings.building(id)
+	if rig == null:
+		return
+	for side: Vector2 in [Vector2.LEFT, Vector2.RIGHT, Vector2.UP, Vector2.DOWN]:
+		var pos := rig.centre + side * RIG_GROUP_REACH
+		var cell := Vector2i(pos.floor())
+		if sim.map.in_bounds(cell) and not sim.structures.is_structure(sim.map.index_of(cell)):
+			if not sim.map.is_rock(cell):
+				sim.enemies.spawn(pos, sim.settings.enemy_hp)
 
 
 # Counts a surge tick, each enemy that started tumbling, each jump that left the ground and each
@@ -325,8 +427,15 @@ func _build_grinders(sim: Simulation) -> Array[Vector2i]:
 	return origins
 
 
-# Queues every broken yard, crowd tower and grinder to be built again; piles may block some.
-func _rebuild(sim: Simulation, crowd: BenchCrowd, grinders: Array[Vector2i]) -> void:
+# Queues every broken yard, crowd tower, grinder, rig and rig pylon to be built again; piles may
+# block some.
+func _rebuild(
+	sim: Simulation, crowd: BenchCrowd, grinders: Array[Vector2i], rigs: Array[BenchRigs.Rig]
+) -> void:
+	for rig in rigs:
+		for cell in rig.pylons:
+			_rebuild_at(sim, Buildings.PYLON, cell)
+		_rebuild_at(sim, Buildings.RIG, rig.origin)
 	for origin in _yards(sim):
 		_rebuild_at(sim, Buildings.REPAIR_YARD, origin)
 	for origin in crowd.tower_origins:

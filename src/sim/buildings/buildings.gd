@@ -6,6 +6,7 @@ const GRINDER := &"grinder"
 const PYLON := &"pylon"
 const REPAIR_YARD := &"repair_yard"
 const BARRACKS := &"barracks"
+const RIG := &"rig"
 ## Every kind of building: its footprint, and the settings group holding its cost, hp and
 ## power_area. The one per-kind lookup; add new kinds here.
 const KINDS := {
@@ -14,12 +15,15 @@ const KINDS := {
 	PYLON: {"footprint": Vector2i(1, 1), "settings": "pylons"},
 	REPAIR_YARD: {"footprint": Vector2i(2, 2), "settings": "repair_yards"},
 	BARRACKS: {"footprint": Vector2i(2, 2), "settings": "barracks"},
+	RIG: {"footprint": MapData.DEPOSIT_SIZE, "settings": "rigs"},
 }
 const UNKNOWN_KIND := "unknown kind"
 const OFF_MAP := "off the map"
 const NEAR_SPAWN := "too close to a spawn edge"
 const OFF_GRID := "off the power grid"
 const OCCUPIED := "occupied"
+const NOT_ON_DEPOSIT := "not on a deposit"
+const RESERVED_FOR_RIG := "reserved for a rig"
 const BARRACKS_LIMIT := "barracks limit reached"
 const NOT_ENOUGH_GOLD := "not enough gold"
 const NOT_A_TOWER := "not a tower"
@@ -387,4 +391,15 @@ func _placement_error(kind: StringName, origin: Vector2i) -> String:
 			or _piles.level(cell) > 0
 		):
 			return OCCUPIED
+	return _deposit_error(kind, origin)
+
+
+# A rig must cover a deposit exactly; nothing else may cover a deposit's cells.
+func _deposit_error(kind: StringName, origin: Vector2i) -> String:
+	if kind == RIG:
+		var deposit := _map.deposit_at(origin)
+		return NOT_ON_DEPOSIT if deposit == null or deposit.area.position != origin else ""
+	for cell in cells_of(kind, origin):
+		if _map.deposit_at(cell) != null:
+			return RESERVED_FOR_RIG
 	return ""

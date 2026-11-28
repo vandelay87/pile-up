@@ -9,7 +9,7 @@ extends Node2D
 ## A selected repair yard can be put in assign mode (the next click on a building in its
 ## repair area becomes its assignment; Esc cancels), have its assignment cleared or its repair
 ## threshold set; a selected tower can have its targeting set; a selected barracks can train
-## soldiers and cancel queued ones. Each queues a command.
+## soldiers and cancel queued ones. Each queues a command. (A selected rig's switch is the HUD's.)
 
 const OUTLINE := Color(1.0, 1.0, 1.0, 0.9)
 const RANGE := Color(1.0, 0.9, 0.4, 0.8)
@@ -215,6 +215,9 @@ func _building_stats(building: Buildings.Building) -> Array[String]:
 			lines.append_array(_yard_stats(building))
 		Buildings.BARRACKS:
 			lines.append_array(_barracks_stats(building))
+		Buildings.RIG:
+			lines.append_array(_deposit_lines(building.id))
+			lines.append("Power area %d" % _simulation.buildings.power_area(building.kind))
 	return lines
 
 
@@ -243,6 +246,8 @@ func _activity(building: Buildings.Building) -> String:
 		Buildings.BARRACKS:
 			var queued := _simulation.barracks.queue_of(building.id).size()
 			return "Training" if queued > 0 else "Idle"
+		Buildings.RIG:
+			return "Running" if _simulation.miners.is_running(building.id) else "Off"
 	return "Powering"
 
 

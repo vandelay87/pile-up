@@ -26,6 +26,7 @@
 [ext_resource type="Script" path="res://src/view/soldier_deaths_view.gd" id="25"]
 [ext_resource type="Script" path="res://src/view/perched_falls_view.gd" id="26"]
 [ext_resource type="Script" path="res://src/view/deposit_view.gd" id="27"]
+[ext_resource type="Script" path="res://src/view/target_rings.gd" id="28"]
 
 [node name="Main" type="Node"]
 script = ExtResource("1")
@@ -68,6 +69,9 @@ script = ExtResource("24")
 
 [node name="PileOverlay" type="Node2D" parent="."]
 script = ExtResource("14")
+
+[node name="TargetRings" type="Node2D" parent="."]
+script = ExtResource("28")
 
 [node name="BlastRings" type="Node2D" parent="."]
 script = ExtResource("20")

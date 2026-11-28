@@ -54,7 +54,7 @@ func test_send_wave_is_rejected_while_the_decay_rebuild_is_in_flight() -> void:
 	_sim.tick()
 
 	assert_int(_sim.waves.started).is_equal(1)
-	assert_array(_events).contains(["send wave: the fields are still rebuilding after decay"])
+	assert_array(_events).contains(["send wave: the fields are still rebuilding"])
 
 
 func test_the_rebuild_swaps_in_at_a_fixed_tick_however_soon_the_worker_finishes() -> void:
@@ -80,19 +80,17 @@ func test_the_rebuild_swaps_in_at_a_fixed_tick_however_soon_the_worker_finishes(
 	assert_int(_sim.waves.started).is_equal(2)
 
 
-func test_a_tower_built_during_the_rebuild_restarts_it_and_is_in_the_swapped_in_fields() -> void:
+func test_a_tower_built_during_the_rebuild_is_settled_into_the_fields_after_it_swaps_in() -> void:
 	_play_wave()
 	_sim.tick()
 
 	_sim.queue_command(Commands.Build.new(Buildings.TOWER, Vector2i(5, 5)))
 	for tick in Simulation.DECAY_REBUILD_TICKS:
 		_sim.tick()
-	assert_bool(_sim.routing.is_rebuilding()).is_true()
-	for tick in Simulation.DECAY_REBUILD_TICKS:
-		_sim.tick()
+	assert_bool(_sim.routing.is_rebuilding()).is_false()
+	FieldChecks.settle(_sim.routing)
 
 	assert_bool(_sim.occupancy.is_occupied(Vector2i(5, 5))).is_true()
-	assert_bool(_sim.routing.is_rebuilding()).is_false()
 	assert_bool(FieldChecks.matches_full_rebuild(_sim)).is_true()
 
 

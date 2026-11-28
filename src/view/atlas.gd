@@ -3,7 +3,7 @@ extends RefCounted
 
 const PATH := "res://assets/atlas.png"
 const UNIT := GridTransform.TILE_SIZE
-const SIZE_IN_UNITS := Vector2i(9, 7)
+const SIZE_IN_UNITS := Vector2i(12, 7)
 const SOURCE_ID := 0
 
 const CLEAR := Vector2i(0, 0)
@@ -23,6 +23,12 @@ const REPAIR_YARD := Vector2i(5, 4)
 const REPAIR_YARD_SIZE := Vector2i(2, 3)
 const BARRACKS := Vector2i(7, 1)
 const BARRACKS_SIZE := Vector2i(2, 3)
+const RIG := Vector2i(9, 2)
+const RIG_SIZE := Vector2i(3, 5)
+## A rig's lamp lit while it runs, drawn over the dark one on its derrick's head at
+## [constant RIG_LAMP_HEIGHT] pixels above its footprint's centre.
+const RIG_LAMP_REGION := Rect2i(384, 0, 12, 12)
+const RIG_LAMP_HEIGHT := 92
 const DRONE_REGION := Rect2i(320, 0, 20, 12)
 const REPAIR_EFFECT_REGION := Rect2i(352, 0, 16, 16)
 const UNPOWERED_REGION := Rect2i(128, 0, 16, 16)

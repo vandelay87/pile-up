@@ -17,6 +17,7 @@ const KEYS := {
 	KEY_P: Buildings.PYLON,
 	KEY_R: Buildings.REPAIR_YARD,
 	KEY_B: Buildings.BARRACKS,
+	KEY_M: Buildings.RIG,
 }
 
 var active := false
@@ -111,5 +112,11 @@ func _is_valid() -> bool:
 	return affordable and _simulation.buildings.can_place(kind, _origin)
 
 
+# A rig snaps to the deposit under the cursor.
 func _origin_under(point: Vector2) -> Vector2i:
-	return Buildings.origin_at(kind, GridTransform.world_to_grid(point))
+	var at := GridTransform.world_to_grid(point)
+	if kind == Buildings.RIG and _simulation.map.in_bounds(Vector2i(at.floor())):
+		var deposit := _simulation.map.deposit_at(Vector2i(at.floor()))
+		if deposit != null:
+			return deposit.area.position
+	return Buildings.origin_at(kind, at)

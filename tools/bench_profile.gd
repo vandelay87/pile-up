@@ -4,9 +4,10 @@
 # Cases, chosen by a user arg:
 #   --case=dense-1000  1,000 dense enemies from BenchCrowd: tick p99 ≤ 12 ms, frame p99 ≤ 16.7 ms
 #   --case=dense-1390  a 1,390 crowd (v5's wave 20), dense: frame mean ≤ 16.7 ms
-#   --case=wave-1000   a real wave of about 1,000 against BenchCrowd's towers and endless base, sent
-#                      at threat WAVE_THREAT and High with the roll off once warm-up ends: no tick
-#                      over 16.7 ms, for up to 7,200 ticks or until the wave ends
+#   --case=wave-1000   a real wave of about 1,000 against BenchCrowd's towers and endless base, with
+#                      rigs mining the near and far east deposits, sent at threat WAVE_THREAT and
+#                      High with the roll off once warm-up ends: no tick over 16.7 ms, for up to
+#                      7,200 ticks or until the wave ends
 # With --army, BenchCrowd's army stands in and around the crowd's ring and a group of its soldiers
 # is sent across the ring through the crowd every BenchCrowd.ORDER_INTERVAL ticks, alternating
 # Cluster and Line, so the unit steps' cost shows.
@@ -18,8 +19,9 @@ const MAIN_SCENE := preload("res://src/view/main.tscn")
 const CROWD_SEED := 1
 const WARMUP_FRAMES := 240
 const DENSE_TICKS := 1800
-# At High (×1.4) with the roll off, threat 17 sizes a wave of 995.
-const WAVE_THREAT := 17.0
+# At High (×1.4) with two rigs mining (+0.2) and the roll off, threat 16.4 sizes a wave of 995.
+const WAVE_THREAT := 16.4
+const WAVE_RIGS: Array[String] = ["near", "far_east"]
 const WAVE_TICKS := 7200
 const FRAME_BUDGET_MSEC := 1000.0 / 60.0
 const DENSE_TICK_P99_MSEC := 12.0
@@ -61,6 +63,10 @@ func _ready() -> void:
 	_crowd = BenchCrowd.new(_sim, CROWD_SEED)
 	if _case != "wave-1000":
 		_dense_count = int(_case.trim_prefix("dense-"))
+	else:
+		for deposit in WAVE_RIGS:
+			if BenchRigs.build(_sim, deposit).id(_sim) == Occupancy.EMPTY:
+				push_error("bench_profile: the %s rig was not built" % deposit)
 	if _army:
 		_crowd.field_army()
 	_sim.step_observer = _on_step

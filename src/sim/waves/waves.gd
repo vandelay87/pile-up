@@ -112,13 +112,13 @@ func _init(
 
 ## Step 2: the alert fills in the quiet, picks the next wave's edges at the warning and starts
 ## it when full; every open wave spawns by its plan; the trickle spawns. [param dry] is
-## [method Miners.all_dry].
-func step(pace: Miners.Pace, threat: Threat, dry: bool) -> void:
+## [method Miners.all_dry], and [param rigs] [method Miners.mining_rigs].
+func step(pace: Miners.Pace, threat: Threat, dry: bool, rigs := 0) -> void:
 	if phase == Phase.QUIET and not _map.spawn_edges.is_empty():
 		alert = minf(1.0, alert + _settings.alert_fill_per_tick * fill_factor(pace, dry))
 		# A full alert starts the wave, which picks its edges if the warning hadn't.
 		if alert >= 1.0 - _SLACK:
-			_start(threat, size_factor(pace, dry))
+			_start(threat, size_factor(pace, dry, rigs))
 		elif alert >= _settings.alert_warn_at - _SLACK and next_edges.is_empty():
 			next_edges = _pick_edges(threat.whole())
 			_coming = true
@@ -148,12 +148,14 @@ func fill_factor(pace: Miners.Pace, dry: bool) -> float:
 	return _settings.value("alert", "fill_" + _pace_key(pace))
 
 
-## A wave's size factor at [param pace]: the dry size while every deposit is dry, and at Off,
-## where only a sent wave starts.
-func size_factor(pace: Miners.Pace, dry: bool) -> float:
+## A wave's size factor at [param pace] with [param rigs] mining: the dry size while every
+## deposit is dry, and at Off, where only a sent wave starts; each rig mining adds
+## [code]rigs.size_bonus[/code].
+func size_factor(pace: Miners.Pace, dry: bool, rigs := 0) -> float:
+	var bonus: float = _settings.value("rigs", "size_bonus") * rigs
 	if dry or pace == Miners.Pace.OFF:
-		return _settings.value("waves", "dry_size")
-	return _settings.value("waves", "size_" + _pace_key(pace))
+		return _settings.value("waves", "dry_size") + bonus
+	return _settings.value("waves", "size_" + _pace_key(pace)) + bonus
 
 
 ## The size of wave [param index] starting at [param threat] with [param factor]:
