@@ -38,7 +38,12 @@ const PACES := {
 const PACE_SIZE := Vector2(52, 30)
 ## The command card's build buttons in grid order.
 const COMMANDS: Array[StringName] = [
-	Buildings.TOWER, Buildings.GRINDER, Buildings.PYLON, Buildings.REPAIR_YARD, Buildings.BARRACKS
+	Buildings.TOWER,
+	Buildings.GRINDER,
+	Buildings.PYLON,
+	Buildings.REPAIR_YARD,
+	Buildings.BARRACKS,
+	Buildings.RIG,
 ]
 const COMMAND_LABELS := {
 	Buildings.TOWER: ["Tower", "T"],
@@ -46,6 +51,7 @@ const COMMAND_LABELS := {
 	Buildings.PYLON: ["Pylon", "P"],
 	Buildings.REPAIR_YARD: ["Repair", "R"],
 	Buildings.BARRACKS: ["Barracks", "B"],
+	Buildings.RIG: ["Rig", "M"],
 }
 ## A barracks queue slot: queued (click to cancel) or empty.
 const QUEUED_SLOT := "■"
@@ -53,7 +59,7 @@ const EMPTY_SLOT := "□"
 ## The targeting modes' names: a tower's toggle, in button order, and the soldier card's.
 const TARGETING_NAMES := {
 	Enemies.BLOATERS_FIRST: "Bloaters first",
-	Enemies.CLOSEST_TO_BASE: "Closest to base",
+	Enemies.CLOSEST_TO_BASE: "Closest to target",
 }
 
 var _simulation: Simulation
@@ -80,6 +86,10 @@ var _threshold_buttons: Dictionary[int, Button] = {}
 var _tower_controls := HBoxContainer.new()
 var _targeting_buttons: Dictionary[StringName, Button] = {}
 var _barracks_controls := HBoxContainer.new()
+var _rig_controls := HBoxContainer.new()
+var _switch_buttons: Dictionary[bool, Button] = {}
+# The miners whose running dry has been toasted.
+var _dry_toasted: Dictionary[int, bool] = {}
 var _train := Button.new()
 var _slot_buttons: Array[Button] = []
 var _pace_buttons: Dictionary[Miners.Pace, Button] = {}
@@ -292,6 +302,18 @@ func _details_panel() -> PanelContainer:
 		_targeting_buttons[mode] = button
 		_tower_controls.add_child(button)
 	text_column.add_child(_tower_controls)
+	var switch := ButtonGroup.new()
+	for on: bool in [true, false]:
+		var button := Button.new()
+		button.text = "On" if on else "Off"
+		button.toggle_mode = true
+		button.button_group = switch
+		button.focus_mode = Control.FOCUS_NONE
+		button.tooltip_text = "Off, the rig mines nothing and enemies don't head for it"
+		button.pressed.connect(_switch_rig.bind(on))
+		_switch_buttons[on] = button
+		_rig_controls.add_child(button)
+	text_column.add_child(_rig_controls)
 	_train.text = "Train soldier"
 	_train.focus_mode = Control.FOCUS_NONE
 	_train.pressed.connect(
@@ -342,7 +364,7 @@ func _command_card() -> PanelContainer:
 	_soldier_commands.append_array([_stop, _soldier_targeting, _formation])
 	for button: Button in _soldier_commands:
 		button.focus_mode = Control.FOCUS_NONE
-	for blank in 2:
+	for blank in 3:
 		_soldier_commands.append(Control.new())
 	for control in _soldier_commands:
 		control.custom_minimum_size = COMMAND_SIZE
@@ -469,9 +491,24 @@ func _show_pace(pace: Miners.Pace, locked: bool) -> void:
 		button.tooltip_text = "Every deposit is dry" if locked else PACE_TOOLTIP
 
 
+# A destroyed rig is gone from the miners, so only a standing one's dryness is read.
 func _show_miner_changed(id: int) -> void:
-	if id == Miners.BASE and _simulation.miners.is_dry(id):
-		_show_toast("base dry")
+	if id != Miners.BASE and _simulation.buildings.building(id) == null:
+		return
+	if _simulation.miners.is_dry(id) and not _dry_toasted.has(id):
+		_dry_toasted[id] = true
+		_show_toast("base dry" if id == Miners.BASE else "rig dry")
+
+
+func _selected_rig() -> Buildings.Building:
+	var building := _selection.selected_building()
+	return building if building != null and building.kind == Buildings.RIG else null
+
+
+func _switch_rig(on: bool) -> void:
+	var rig := _selected_rig()
+	if rig != null:
+		_send(Commands.SetRigSwitch.new(rig.id, on))
 
 
 func _show_base_hp(hp: float) -> void:
@@ -548,6 +585,11 @@ func _show_details() -> void:
 	var mode := _selection.tower_targeting()
 	for each: StringName in _targeting_buttons:
 		_targeting_buttons[each].set_pressed_no_signal(each == mode)
+	var rig := _selected_rig()
+	_rig_controls.visible = rig != null
+	var on := rig != null and _simulation.miners.is_switched_on(rig.id)
+	for each: bool in _switch_buttons:
+		_switch_buttons[each].set_pressed_no_signal(each == on)
 	_show_barracks_controls()
 	_show_soldier_tiles()
 

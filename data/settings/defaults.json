@@ -88,6 +88,7 @@
 		"sensible_wall_weight": 1,
 		"direct_pile_weight": 0,
 		"direct_wall_weight": 0.1,
+		"base_bias": 0,
 		"wall_hp_bucket": 10
 	},
 	"waves": {
@@ -182,6 +183,13 @@
 		"income_low": 0.3,
 		"income_medium": 0.5,
 		"income_high": 1
+	},
+	"rigs": {
+		"cost": 250,
+		"hp": 150,
+		"power_area": 10,
+		"rate": 0.5,
+		"size_bonus": 0.1
 	},
 	"run": {
 		"base_hp": 200,

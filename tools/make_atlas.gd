@@ -27,6 +27,13 @@ const BARRACKS := Color(0.55, 0.62, 0.42)
 const BARRACKS_HEIGHT := 26
 const ROOF_HEIGHT := 10
 const DOOR := Color(0.2, 0.2, 0.18)
+const RIG_PAD := Color(0.42, 0.4, 0.44)
+const RIG_PAD_HEIGHT := 8
+const DERRICK := Color(0.78, 0.74, 0.66)
+const DERRICK_HEAD_HEIGHT := 8
+const LAMP_LIT := Color(1.0, 0.86, 0.35)
+const LAMP_DARK := Color(0.22, 0.2, 0.2)
+const LAMP_RADIUS := 5.5
 
 
 func _init() -> void:
@@ -46,6 +53,8 @@ func _init() -> void:
 	_draw_grinder(image)
 	_draw_repair_yard(image)
 	_draw_barracks(image)
+	_draw_rig(image)
+	_draw_lamp(image, Atlas.RIG_LAMP_REGION, LAMP_LIT)
 	_draw_drone(image)
 	_draw_repair_effect(image)
 	_draw_unpowered_icon(image)
@@ -132,6 +141,39 @@ func _draw_barracks(image: Image) -> void:
 	for y in range(roundi(door.y - 14), roundi(door.y)):
 		for x in range(roundi(door.x - 4), roundi(door.x + 4)):
 			image.set_pixel(x, y + roundi((door.x - x) * 0.5), DOOR)
+
+
+# A derrick on a low pad, with a dark lamp on its head: the lit one is drawn over it while the
+# rig runs.
+func _draw_rig(image: Image) -> void:
+	var area := Atlas.region(Atlas.RIG, Atlas.RIG_SIZE)
+	_draw_box_tile(image, area, RIG_PAD_HEIGHT, RIG_PAD)
+	var footprint := Vector2(area.size.x, area.size.x / 2.0)
+	var foot := (
+		Vector2(area.get_center().x, area.end.y - footprint.y / 2.0) - Vector2(0, RIG_PAD_HEIGHT)
+	)
+	var mast := Atlas.RIG_LAMP_HEIGHT - RIG_PAD_HEIGHT - DERRICK_HEAD_HEIGHT - LAMP_RADIUS
+	# A tapering tower: three stacked boxes, each narrower than the one below.
+	var tier := mast / 3.0
+	for k in 3:
+		var half := Vector2(18, 9) * (1.0 - 0.25 * k)
+		_draw_box(image, foot - Vector2(0, tier * k), half, ceili(tier), DERRICK)
+	var head := foot - Vector2(0, mast)
+	_draw_box(image, head, Vector2(14, 7), DERRICK_HEAD_HEIGHT, DERRICK.darkened(0.15))
+	var lamp := Vector2(area.get_center().x, area.end.y - footprint.y / 2.0 - Atlas.RIG_LAMP_HEIGHT)
+	var region := Rect2i(
+		Vector2i(lamp.round()) - Atlas.RIG_LAMP_REGION.size / 2, Atlas.RIG_LAMP_REGION.size
+	)
+	_draw_lamp(image, region, LAMP_DARK)
+
+
+func _draw_lamp(image: Image, area: Rect2i, color: Color) -> void:
+	var centre := Vector2(area.get_center())
+	for y in range(area.position.y, area.end.y):
+		for x in range(area.position.x, area.end.x):
+			var distance := (Vector2(x, y) + Vector2(0.5, 0.5)).distance_to(centre)
+			if distance <= LAMP_RADIUS:
+				image.set_pixel(x, y, color.lightened(0.3) if distance < 2.0 else color)
 
 
 # A small body between two rotors, seen from the side.

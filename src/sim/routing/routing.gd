@@ -4,6 +4,11 @@ extends RefCounted
 enum Route { SENSIBLE, DIRECT }
 
 const UNREACHABLE := INF
+## What [method seed_at] gives for a cell that seeds no field.
+const NO_SEED := -1
+## How many ticks after it starts a rebuild on the worker threads swaps in, however soon the
+## workers finish, so runs replay exactly.
+const REBUILD_TICKS := 12
 ## The most field cells worked in one step, across both pending fields: checked, invalidated,
 ## reseeded or settled. About 1.5 ms on the M5 release build. A cell count rather than a time, so
 ## runs replay exactly.
@@ -34,6 +39,10 @@ var last_update_msec: float
 var last_step_msec: float
 ## The field cells the last step worked: checked, invalidated, reseeded or settled.
 var last_step_cells := 0
+## The live fields' seeds: each seed cell's miner id.
+var seeds: Dictionary[Vector2i, int]:
+	get:
+		return _seeds
 
 var _settings: Settings
 var _map: MapData
@@ -45,12 +54,23 @@ var _factors: Array[PackedFloat64Array] = []
 var _solid := PackedByteArray()
 var _builds: Array[_FieldBuild] = []
 var _build_tasks := PackedInt64Array()
-var _builds_stale := false
 var _pending: Array[_PendingField] = []
 var _blend_cells := PackedInt32Array([0, 0, 0, 0])
 var _blend_weights := PackedFloat64Array([0.0, 0.0, 0.0, 0.0])
 var _marks := PackedByteArray()
 var _sensible_before: Field = null
+# The live fields' seeds: each seed cell's miner id, and 1 for each seed cell (row-major).
+var _seeds: Dictionary[Vector2i, int] = {}
+var _seed_mask := PackedByteArray()
+# The seeds the next rebuild starts from, and those of the rebuild in flight.
+var _next_seeds: Dictionary[Vector2i, int] = {}
+var _build_seeds: Dictionary[Vector2i, int] = {}
+var _build_seed_mask := PackedByteArray()
+# Cells changed while a rebuild is in flight, fed to update() once it swaps in.
+var _kept: Array[Vector2i] = []
+# Whether a rebuild was asked for while one was in flight: it starts as that one swaps in.
+var _follow_up := false
+var _rebuild_ticks_left := 0
 
 
 class Field:
@@ -114,16 +134,30 @@ class _FieldBuild:
 	var solid: PackedByteArray
 
 	var _map: MapData
+	var _seeds: _SeedValues
 
 	func _init(
-		map: MapData, terrain_factors: PackedFloat64Array, solid_cells: PackedByteArray
+		map: MapData,
+		terrain_factors: PackedFloat64Array,
+		solid_cells: PackedByteArray,
+		seeds: _SeedValues,
 	) -> void:
 		_map = map
 		factors = terrain_factors
 		solid = solid_cells
+		_seeds = seeds
 
 	func run() -> void:
-		field = Routing._build_field(_map, factors, solid)
+		field = Routing._build_field(_map, factors, solid, _seeds)
+
+
+# Seed cells by index with the value each starts at, and the mask marking them.
+class _SeedValues:
+	extends RefCounted
+
+	var cells := PackedInt32Array()
+	var values := PackedFloat64Array()
+	var mask := PackedByteArray()
 
 
 func _init(
@@ -132,6 +166,7 @@ func _init(
 	run_occupancy: Occupancy,
 	run_piles: Piles,
 	run_structures: Structures,
+	seeds: Dictionary[Vector2i, int] = {},
 ) -> void:
 	_settings = run_settings
 	_map = run_map
@@ -139,6 +174,10 @@ func _init(
 	_piles = run_piles
 	_structures = run_structures
 	_marks.resize(_map.width * _map.height)
+	if seeds.is_empty():
+		for cell in _map.base_cells():
+			seeds[cell] = Miners.BASE
+	_next_seeds = seeds
 	_rebuild_now()
 
 
@@ -157,9 +196,11 @@ func _notification(what: int) -> void:
 			WorkerThreadPool.wait_for_task_completion(task)
 
 
+## Rebuilds both fields at once. While a rebuild is in flight it waits for it instead, as a
+## follow-up, and returns false.
 func rebuild() -> bool:
 	if is_rebuilding():
-		_builds_stale = true
+		_follow_up = true
 		return false
 	_keep_sensible_before()
 	_pending.clear()
@@ -169,13 +210,36 @@ func rebuild() -> bool:
 
 func _rebuild_now() -> void:
 	var started := Time.get_ticks_usec()
-	_factors = [_terrain_factors(Route.SENSIBLE), _terrain_factors(Route.DIRECT)]
+	var seeds := _seed_values(_next_seeds)
+	_seeds = _next_seeds
+	_seed_mask = seeds.mask
+	_factors = [
+		_terrain_factors(Route.SENSIBLE, _seed_mask), _terrain_factors(Route.DIRECT, _seed_mask)
+	]
 	_solid = _solid_cells()
 	_fields = [
-		_build_field(_map, _factors[Route.SENSIBLE], _solid),
-		_build_field(_map, _factors[Route.DIRECT], _solid),
+		_build_field(_map, _factors[Route.SENSIBLE], _solid, seeds),
+		_build_field(_map, _factors[Route.DIRECT], _solid, seeds),
 	]
 	last_rebuild_msec = (Time.get_ticks_usec() - started) / 1000.0
+
+
+## Seeds both fields from [param seeds], each cell's miner id: the base's cells at 0, every other
+## miner's at [code]routing.base_bias[/code]. Starts a rebuild on the worker threads, or a
+## follow-up once the one in flight swaps in.
+func set_seeds(seeds: Dictionary[Vector2i, int]) -> void:
+	_next_seeds = seeds
+	start_rebuild()
+
+
+## The miner id [param cell] seeds the live fields for, or [constant NO_SEED].
+func seed_at(cell: Vector2i) -> int:
+	return _seeds.get(cell, NO_SEED)
+
+
+## Whether the cell at [param index] seeds the live fields: where a route ends.
+func is_seed(index: int) -> bool:
+	return _seed_mask[index] == 1
 
 
 # Feeds [param cells] into the pending fields, copying the live ones if none are pending, and
@@ -183,7 +247,7 @@ func _rebuild_now() -> void:
 # [method step] swaps the pending ones in.
 func update(cells: Array[Vector2i]) -> void:
 	if is_rebuilding():
-		_builds_stale = true
+		_kept.append_array(cells)
 		return
 	var started := Time.get_ticks_usec()
 	var reshaped := _apply_solid(cells)
@@ -231,30 +295,52 @@ func _swap_in_pending() -> void:
 	_pending.clear()
 
 
+## Starts rebuilding both fields on the worker threads, folding in any pending repairs, to swap
+## in [constant REBUILD_TICKS] ticks of [method advance_rebuild] later. While one is in flight,
+## this asks for a single follow-up instead, started as it swaps in.
 func start_rebuild() -> void:
 	if is_rebuilding():
-		_builds_stale = true
+		_follow_up = true
 		return
 	_pending.clear()
+	_kept.clear()
 	_start_builds()
+	_rebuild_ticks_left = REBUILD_TICKS
 
 
 func is_rebuilding() -> bool:
 	return not _builds.is_empty()
 
 
-func finish_rebuild() -> bool:
+## Once a tick: counts the rebuild in flight down, and swaps it in when its ticks are up.
+## Returns whether it swapped in.
+func advance_rebuild() -> bool:
+	if not is_rebuilding():
+		return false
+	_rebuild_ticks_left -= 1
+	return _rebuild_ticks_left <= 0 and _finish_rebuild()
+
+
+# Swaps the rebuild in flight in now, waiting for the workers if need be: then starts the
+# follow-up if one was asked for, else feeds the cells kept since it started to update().
+func _finish_rebuild() -> bool:
 	if not is_rebuilding():
 		return false
 	_wait_for_builds()
-	if _builds_stale:
-		_start_builds()
-		return false
 	_keep_sensible_before()
 	_fields = [_builds[Route.SENSIBLE].field, _builds[Route.DIRECT].field]
 	_factors = [_builds[Route.SENSIBLE].factors, _builds[Route.DIRECT].factors]
 	_solid = _builds[Route.SENSIBLE].solid
+	_seeds = _build_seeds
+	_seed_mask = _build_seed_mask
 	_builds.clear()
+	var kept := _kept
+	_kept = []
+	if _follow_up:
+		_follow_up = false
+		start_rebuild()
+	elif not kept.is_empty():
+		update(kept)
 	return true
 
 
@@ -332,13 +418,27 @@ func wall_factor(route: Route, hp: float) -> float:
 
 
 func _start_builds() -> void:
-	_builds_stale = false
 	_builds.clear()
 	var solid := _solid_cells()
+	var seeds := _seed_values(_next_seeds)
+	_build_seeds = _next_seeds
+	_build_seed_mask = seeds.mask
 	for route: Route in Route.values():
-		var build := _FieldBuild.new(_map, _terrain_factors(route), solid)
+		var build := _FieldBuild.new(_map, _terrain_factors(route, seeds.mask), solid, seeds)
 		_builds.append(build)
 		_build_tasks.append(WorkerThreadPool.add_task(build.run))
+
+
+func _seed_values(seeds: Dictionary[Vector2i, int]) -> _SeedValues:
+	var bias: float = _settings.value("routing", "base_bias")
+	var found := _SeedValues.new()
+	found.mask.resize(_map.width * _map.height)
+	for cell in seeds:
+		var index := _map.index_of(cell)
+		found.cells.append(index)
+		found.values.append(0.0 if seeds[cell] == Miners.BASE else bias)
+		found.mask[index] = 1
+	return found
 
 
 func _wait_for_builds() -> void:
@@ -382,6 +482,7 @@ func _repair(route: Route, pending: _PendingField, budget: int) -> int:
 			_map.height,
 			factors,
 			_solid,
+			_seed_mask,
 			pending.field,
 			pending.heap,
 			pending.changed,
@@ -477,7 +578,7 @@ func _reseed_queued(pending: _PendingField, factors: PackedFloat64Array, budget:
 func _reseed(field: Field, factors: PackedFloat64Array, cell: int, heap: _Heap) -> bool:
 	var values := field.values
 	var solid := _solid
-	if factors[cell] == INF or values[cell] == 0.0:
+	if factors[cell] == INF or _seed_mask[cell] == 1:
 		return false
 	var width := _map.width
 	var height := _map.height
@@ -537,6 +638,8 @@ func _level_factors(route: Route) -> PackedFloat64Array:
 
 
 func _cell_factor(route: Route, level_factors: PackedFloat64Array, index: int) -> float:
+	if _seed_mask[index] == 1:
+		return 1.0
 	if _map.rock[index] == 1:
 		return INF
 	var level := _piles.levels[index]
@@ -579,8 +682,12 @@ func _apply_solid(cells: Array[Vector2i]) -> PackedInt32Array:
 	return reshaped
 
 
+# A seed cell, the base's or a rig's, costs 1 to enter whatever stands on it.
 static func _build_field(
-	map: MapData, factors: PackedFloat64Array, solid: PackedByteArray
+	map: MapData,
+	factors: PackedFloat64Array,
+	solid: PackedByteArray,
+	seeds: _SeedValues,
 ) -> Field:
 	var width := map.width
 	var count := width * map.height
@@ -594,11 +701,12 @@ static func _build_field(
 	field.directions.resize(count)
 
 	var heap := _Heap.new(count)
-	for cell in map.base_cells():
-		var base_index := map.index_of(cell)
-		field.values[base_index] = 0.0
-		heap.push(0.0, base_index)
-	_settle(width, map.height, factors, solid, field, heap, PackedInt32Array(), _UNBUDGETED)
+	for k in seeds.cells.size():
+		field.values[seeds.cells[k]] = seeds.values[k]
+		heap.push(seeds.values[k], seeds.cells[k])
+	_settle(
+		width, map.height, factors, solid, seeds.mask, field, heap, PackedInt32Array(), _UNBUDGETED
+	)
 
 	for cell in count:
 		field.directions[cell] = _directions[field.parent_offsets[cell]]
@@ -612,6 +720,7 @@ static func _settle(
 	height: int,
 	factors: PackedFloat64Array,
 	solid: PackedByteArray,
+	seed_mask: PackedByteArray,
 	field: Field,
 	heap: _Heap,
 	changed: PackedInt32Array,
@@ -647,9 +756,16 @@ static func _settle(
 				continue
 			var candidate := current + steps[k] * entry_cost
 			if candidate < values[neighbour]:
+				# A seed keeps its value: a rig's, at a positive bias, may be beaten by a route.
+				if seed_mask[neighbour] == 1:
+					continue
 				values[neighbour] = candidate
 				heap.push(candidate, neighbour)
-			elif candidate > values[neighbour] or k >= parent_offsets[neighbour]:
+			elif (
+				candidate > values[neighbour]
+				or k >= parent_offsets[neighbour]
+				or seed_mask[neighbour] == 1
+			):
 				continue
 			parents[neighbour] = cell
 			parent_offsets[neighbour] = k
@@ -662,7 +778,7 @@ static func _set_parent(field: Field, cell: int, k: int, width: int) -> void:
 	field.parents[cell] = -1 if k == _NO_OFFSET else cell + _dys[k] * width + _dxs[k]
 
 
-func _terrain_factors(route: Route) -> PackedFloat64Array:
+func _terrain_factors(route: Route, seed_mask: PackedByteArray) -> PackedFloat64Array:
 	var level_factors := _level_factors(route)
 	var rock := _map.rock
 	var building_ids := _occupancy.building_ids
@@ -670,7 +786,9 @@ func _terrain_factors(route: Route) -> PackedFloat64Array:
 	var factors := PackedFloat64Array()
 	factors.resize(levels.size())
 	for index in levels.size():
-		if rock[index] == 1:
+		if seed_mask[index] == 1:
+			factors[index] = 1.0
+		elif rock[index] == 1:
 			factors[index] = INF
 		elif levels[index] == Piles.WALL_LEVEL or building_ids[index] != Occupancy.EMPTY:
 			factors[index] = _structure_cell_factor(route, index)

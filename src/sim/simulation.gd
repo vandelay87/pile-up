@@ -11,7 +11,7 @@ signal kills_changed(kills: int)
 signal enemies_left_changed(left: int, size: int)
 ## The pace changed, or [param locked] did: the pace is locked once every miner is dry.
 signal pace_changed(pace: Miners.Pace, locked: bool)
-## A miner changed: for now, it ran dry.
+## A miner changed: built, switched, powered or unpowered, ran dry, or destroyed.
 signal miner_changed(id: int)
 signal building_placed(id: int)
 signal building_destroyed(id: int)
@@ -31,6 +31,9 @@ signal wave_coming(edges: PackedStringArray)
 signal wave_started(edges: PackedStringArray, size: int, specials: Dictionary)
 ## The last open wave's last enemy died: the quiet begins.
 signal wave_ended
+## The miners the coming or open wave's edges lead to, one for each that leads to any: set when
+## its edges are picked and whenever the fields swap in, and empty once it is over.
+signal wave_targets(miner_ids: PackedInt32Array)
 signal game_over
 signal restart_requested
 
@@ -50,7 +53,7 @@ enum Step {
 
 const TICKS_PER_SECOND := 60
 const SPEEDS: Array[int] = [1, 2, 4]
-const DECAY_REBUILD_TICKS := 12
+const DECAY_REBUILD_TICKS := Routing.REBUILD_TICKS
 ## The settings, as [group, key], whose change recomputes the power grid.
 const POWER_AREA_SETTINGS := [
 	["run", "base_power_area"],
@@ -93,13 +96,15 @@ var tick_cost := TickCost.new()
 var deaths := Deaths.new()
 ## The soldiers the last removal step took, read-only.
 var soldier_deaths := SoldierDeaths.new()
+## The miners the coming or open wave is heading for, as last sent by [signal wave_targets].
+var heading_for := PackedInt32Array()
 
 var _command_queue: Array[Commands.Command] = []
 var _rejections: Array[String] = []
 var _fields_changed := false
+var _targets_due := false
 var _changed_cells: Array[Vector2i] = []
 var _decay_due := false
-var _rebuild_swap_tick := 0
 var _placed: Array[int] = []
 var _shots: Array[Buildings.Shot] = []
 var _blasts: Array[Blasts.Blast] = []
@@ -127,13 +132,13 @@ func _init(run_settings: Settings, run_map: MapData, run_seed: int = 0) -> void:
 	occupancy = Occupancy.new(map.width, map.height)
 	piles = Piles.new(settings, map, occupancy, _system_rng("piles"))
 	run_state = RunState.new(settings)
-	miners = Miners.new(settings, map)
 	threat = Threat.new(settings)
 	power_grid = PowerGrid.new(settings, map)
 	buildings = Buildings.new(settings, map, occupancy, piles, run_state, power_grid, ids)
 	repair_yards = RepairYards.new(settings, buildings)
 	structures = Structures.new(map, occupancy, piles, buildings, run_state)
 	routing = Routing.new(settings, map, occupancy, piles, structures)
+	miners = Miners.new(settings, map, buildings, routing)
 	enemies = (
 		Enemies
 		. new(
@@ -180,7 +185,7 @@ func change_setting(group: String, key: String, new_value: Variant) -> void:
 		power_grid.recompute(buildings)
 	var costs_walls := group == "enemies" and key in ["speed", "structure_damage"]
 	if (group in ["routing", "piles"] or costs_walls) and routing.rebuild():
-		_fields_changed = true
+		_fields_swapped()
 	if [group, key] == ["overflow", "band"]:
 		overflow.relabel()
 	if group == "piles" or [group, key] == ["soldiers", "wall_climb_slow"]:
@@ -188,11 +193,11 @@ func change_setting(group: String, key: String, new_value: Variant) -> void:
 
 
 ## Debug: fills the alert, so the next wave starts this tick. Rejected during a wave and while
-## the fields rebuild after decay.
+## the fields rebuild.
 func send_wave() -> void:
 	var label := Commands.SendWave.LABEL
-	if is_decay_rebuild_in_flight():
-		reject_command("%s: the fields are still rebuilding after decay" % label)
+	if is_rebuilding_fields():
+		reject_command("%s: the fields are still rebuilding" % label)
 		return
 	var error := waves.send_wave()
 	if not error.is_empty():
@@ -218,7 +223,9 @@ func decay_piles() -> void:
 	_decay_due = true
 
 
-func is_decay_rebuild_in_flight() -> bool:
+## Whether the fields are rebuilding on the worker threads, or will at this tick's step 1 for a
+## decay.
+func is_rebuilding_fields() -> bool:
 	return _decay_due or routing.is_rebuilding()
 
 
@@ -237,6 +244,8 @@ func build(kind: StringName, origin: Vector2i) -> void:
 		repair_yards.add(placed)
 	elif placed.kind == Buildings.BARRACKS:
 		barracks.add(placed)
+	elif placed.kind == Buildings.RIG:
+		miners.add_rig(placed)
 
 
 func assign(yard_id: int, building_id: int) -> void:
@@ -383,12 +392,21 @@ func _emit_signals() -> void:
 		_reported_phase = waves.phase
 		phase_changed.emit(_reported_phase)
 	if waves.take_coming():
+		_targets_due = true
 		wave_coming.emit(waves.next_edges)
 	for wave in waves.take_started():
+		_targets_due = true
 		wave_started.emit(wave.edges, wave.size, wave.specials)
 	if _wave_ended:
 		_wave_ended = false
+		_targets_due = true
 		wave_ended.emit()
+	if _targets_due:
+		_targets_due = false
+		var targets := _wave_targets()
+		if targets != heading_for:
+			heading_for = targets
+			wave_targets.emit(targets)
 	if _fields_changed:
 		_fields_changed = false
 		fields_changed.emit()
@@ -440,18 +458,21 @@ func _land_bodies_and_update_fields() -> void:
 	piles.land()
 	_changed_cells.append_array(piles.take_field_changes())
 	_changed_cells.append_array(buildings.take_field_changes())
-	if _decay_due:
+	# A rebuild swaps in REBUILD_TICKS after it started, with every change since replayed.
+	if routing.advance_rebuild():
+		_fields_swapped()
+	var decayed := _decay_due
+	if decayed:
 		_decay_due = false
 		_changed_cells.clear()
 		piles.decay()
 		overflow.relabel()
+	# A decay and a seed change on one tick are one rebuild, or one follow-up to the rebuild in
+	# flight.
+	if miners.take_seed_change():
+		routing.set_seeds(miners.target_seeds())
+	elif decayed:
 		routing.start_rebuild()
-		_rebuild_swap_tick = tick_count + DECAY_REBUILD_TICKS
-	elif routing.is_rebuilding() and tick_count >= _rebuild_swap_tick:
-		if routing.finish_rebuild():
-			_fields_changed = true
-		else:
-			_rebuild_swap_tick = tick_count + DECAY_REBUILD_TICKS
 	if not _changed_cells.is_empty():
 		var cells := _changed_cells
 		_changed_cells = []
@@ -459,7 +480,31 @@ func _land_bodies_and_update_fields() -> void:
 		overflow.update(cells)
 		unit_paths.update(cells)
 	if routing.step():
-		_fields_changed = true
+		_fields_swapped()
+
+
+func _fields_swapped() -> void:
+	_fields_changed = true
+	_targets_due = true
+
+
+# The miner each edge of the coming wave, or of the open waves, leads to from its middle spawn
+# cell, each named once, in edge order.
+func _wave_targets() -> PackedInt32Array:
+	var edges := waves.next_edges.duplicate()
+	for wave in waves.open_waves():
+		for edge in wave.edges:
+			if edge not in edges:
+				edges.append(edge)
+	var targets := PackedInt32Array()
+	for edge in edges:
+		var cells := map.spawn_cells(edge)
+		if cells.is_empty():
+			continue
+		var target := miners.target_of(cells[cells.size() / 2])
+		if target != Miners.NONE and not targets.has(target):
+			targets.append(target)
+	return targets
 
 
 func _mine_and_spawn() -> void:
@@ -468,7 +513,7 @@ func _mine_and_spawn() -> void:
 	run_state.credit(mined)
 	threat.add_minerals(mined.gold + mined.aether)
 	threat.step()
-	waves.step(miners.pace, threat, miners.all_dry())
+	waves.step(miners.pace, threat, miners.all_dry(), miners.mining_rigs())
 	barracks.step()
 
 

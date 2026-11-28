@@ -54,6 +54,28 @@ class SetPace:
 			sim.reject_command("%s: %s" % [LABEL, error])
 
 
+class SetRigSwitch:
+	extends Commands.Play
+
+	const LABEL := "rig switch"
+
+	var _rig_id: int
+	var _on: bool
+
+	func _init(rig_id: int, on: bool) -> void:
+		_rig_id = rig_id
+		_on = on
+
+	func label() -> String:
+		return LABEL
+
+	# Straight to Miners: Simulation is at gdlint's limit of public methods.
+	func apply(sim: Simulation) -> void:
+		var error := sim.miners.set_switch(_rig_id, _on)
+		if not error.is_empty():
+			sim.reject_command("%s: %s" % [LABEL, error])
+
+
 class Build:
 	extends Commands.Play
 

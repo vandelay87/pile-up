@@ -82,6 +82,16 @@ func target_at(cell: Vector2i) -> int:
 	return building_id if building_id != Occupancy.EMPTY else NONE
 
 
+## The cells [param target], a building id or [constant BASE], stands on.
+func area_of(target: int) -> Rect2i:
+	if target == BASE:
+		return _map.base
+	var building := _buildings.building(target)
+	if building == null:
+		return Rect2i()
+	return Rect2i(building.origin, Buildings.footprint_size(building.kind))
+
+
 ## Claims room for one enemy on what stands on [param cell]. False when it is full, or nothing
 ## there holds enemies.
 func claim(cell: Vector2i) -> bool:

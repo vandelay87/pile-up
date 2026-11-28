@@ -296,6 +296,10 @@ _Avoid_: Drill (flavour only: the base is a drill), extractor
 From v6, a building that mines the deposit it is built on, one to a deposit. It powers an area around itself as large as the base's and has an on/off switch. While it is switched on and powered it is **running**: it mines, and enemies may head for it as they do for the base. It stays standing once its deposit is dry.
 _Avoid_: Outpost, drill, extractor, expansion
 
+**Target miner**:
+From v6, a miner enemies head for: the base, always, and every running rig, dry or not. Each enemy heads for whichever is nearest by route, and a wave's edges each lead to one.
+_Avoid_: Objective, goal (a structure is never a "target")
+
 **Bounty**:
 Until v6, the gold one kill pays before any combo. From v6 kills pay nothing.
 

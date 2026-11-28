@@ -108,7 +108,8 @@ func test_the_full_base_deposit_pays_every_gold_at_any_pace_mix() -> void:
 	# The whole 4,200 gold and 1,400 Aether, mined through pace changes, pays exactly.
 	var map := _sim.map
 	var settings := _sim.settings
-	var miners := Miners.new(settings, map)
+	var systems := TestSystems.new(settings, map)
+	var miners := Miners.new(settings, map, systems.buildings, systems.routing())
 	var run := RunState.new(settings)
 	var paces: Array[Miners.Pace] = [Miners.Pace.LOW, Miners.Pace.HIGH, Miners.Pace.MEDIUM]
 	var tick := 0

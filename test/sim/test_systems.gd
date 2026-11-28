@@ -25,8 +25,9 @@ func _init(run_settings: Settings, run_map: MapData) -> void:
 	structures = Structures.new(map, occupancy, piles, buildings, run_state)
 
 
-func routing() -> Routing:
-	return Routing.new(settings, map, occupancy, piles, structures)
+## The fields, seeded from the base or from [param seeds] (each cell's miner id).
+func routing(seeds: Dictionary[Vector2i, int] = {}) -> Routing:
+	return Routing.new(settings, map, occupancy, piles, structures, seeds)
 
 
 func enemies(run_routing: Routing, rng: RandomNumberGenerator) -> Enemies:

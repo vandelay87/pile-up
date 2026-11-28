@@ -30,6 +30,7 @@ var _last_saved_json := ""
 @onready var _tower_view: TowerView = $TowerView
 @onready var _tracers: Tracers = $Tracers
 @onready var _blast_rings: BlastRings = $BlastRings
+@onready var _target_rings: TargetRings = $TargetRings
 @onready var _soldier_deaths: SoldierDeathsView = $SoldierDeaths
 @onready var _perched_falls: PerchedFallsView = $PerchedFalls
 @onready var _drone_view: DroneView = $DroneView
@@ -115,6 +116,7 @@ func _start_run(simulation: Simulation) -> void:
 	_tower_view.setup(_simulation, _world)
 	_tracers.setup(_simulation, _enemy_renderer)
 	_blast_rings.setup(_simulation)
+	_target_rings.setup(_simulation)
 	_soldier_deaths.setup(_simulation)
 	_perched_falls.setup(_simulation)
 	_drone_view.setup(_simulation)
@@ -154,6 +156,7 @@ func _add_overlays() -> void:
 		_debug_panel.add_overlay(
 			"Field heatmap: %s" % route_name, _flow_overlay.show_heatmap.bind(route)
 		)
+	_debug_panel.add_overlay("Flow targets", _flow_overlay.show_targets)
 	_debug_panel.add_overlay("Pile labels", _pile_overlay.show_labels)
 	_debug_panel.add_overlay("Structure HP", _pile_overlay.show_structure_hp)
 	_debug_panel.add_overlay("Enemy route tint", _enemy_renderer.show_route_tint)

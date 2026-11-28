@@ -219,7 +219,7 @@ func test_a_pile_costs_its_pile_factor_to_enter_on_each_route() -> void:
 	assert_float(routing.value(SENSIBLE, Vector2i(2, 0))).is_equal_approx(2.0, 1e-6)
 
 
-func test_a_change_during_a_rebuild_is_in_the_fields_it_swaps_in() -> void:
+func test_a_change_during_a_rebuild_is_kept_and_settled_once_it_swaps_in() -> void:
 	var systems := TestSystems.new(
 		_settings(), TestMaps.from_rows(["......", "......", "......"], Rect2i(0, 0, 1, 1))
 	)
@@ -229,11 +229,13 @@ func test_a_change_during_a_rebuild_is_in_the_fields_it_swaps_in() -> void:
 	var tower := systems.build_tower(Vector2i(2, 0)).footprint
 	routing.update(tower)
 	var settling := routing.is_settling()
-	var swapped_stale := routing.finish_rebuild()
-	var swapped_restart := routing.finish_rebuild()
+	var swapped := false
+	for tick in Routing.REBUILD_TICKS:
+		swapped = routing.advance_rebuild() or swapped
 
 	assert_bool(settling).is_false()
-	assert_bool(swapped_stale).is_false()
-	assert_bool(swapped_restart).is_true()
+	assert_bool(swapped).is_true()
 	assert_bool(routing.is_rebuilding()).is_false()
+	assert_bool(routing.is_settling()).is_true()
+	FieldChecks.settle(routing)
 	assert_bool(FieldChecks.routings_match(routing, systems.routing(), systems.map)).is_true()

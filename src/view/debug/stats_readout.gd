@@ -48,7 +48,7 @@ func _process(_delta: float) -> void:
 			_simulation.enemies.count,
 			_simulation.tick_cost.mean_msec(now),
 			_simulation.tick_cost.max_msec(now),
-			"yes" if _simulation.is_decay_rebuild_in_flight() else "no",
+			"yes" if _simulation.is_rebuilding_fields() else "no",
 			_simulation.threat.value,
 			waves.alert * 100.0,
 			", ".join(open) if not open.is_empty() else "none",
